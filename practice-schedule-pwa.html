@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<!-- zoom intentionally NOT disabled (pinch stays available) -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#111111" />
+<!-- iOS standalone hints -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+<meta name="apple-mobile-web-app-title" content="Practice" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<link rel="manifest" href="manifest.webmanifest" />
+<title>Practice Schedule</title>
+<style>
+  :root { --header:#ffff00; --row-a:#fff; --row-b:#d4d4d4; --now-border:#1b7e1b; --grid:#555; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; padding:0; height:100%; background:#000; color:#111;
+    font-family:-apple-system,system-ui,"Segoe UI",Roboto,Arial,sans-serif;
+    -webkit-text-size-adjust:100%; overflow:hidden; }
+
+  #app { height:100vh; width:100vw; display:flex; flex-direction:column; background:#fff; }
+
+  /* iPhone can't be forced to landscape via the manifest, so when we detect
+     portrait we rotate the whole app to fill the screen sideways. */
+  #app.rotated { position:fixed; top:100%; left:0; width:100vh; height:100vw;
+    transform:rotate(-90deg); transform-origin:left top; }
+
+  .topbar { display:flex; align-items:center; gap:1.4vw; padding:0.6vh 1.4vw;
+    background:#111; color:#fff; font-size:2.1vh; flex:0 0 auto; }
+  .topbar .clock { font-weight:700; }
+  .topbar .nowlbl { opacity:.85; }
+  .topbar .nowval { color:#8ef58e; font-weight:700; }
+  .topbar .spacer { flex:1; }
+  .freshness { font-size:1.9vh; white-space:nowrap; }
+  .freshness.ok    { color:#8ef58e; }
+  .freshness.stale { color:#ffd24d; }
+  .refresh-btn { background:#333; color:#fff; border:1px solid #666; border-radius:6px;
+    font-size:2vh; padding:.4vh 1.2vw; cursor:pointer; white-space:nowrap; }
+  .refresh-btn:active { background:#555; }
+
+  .ptr { height:0; overflow:hidden; background:#eee; color:#555; text-align:center;
+    font-size:2vh; display:flex; align-items:center; justify-content:center;
+    transition:height .12s ease; flex:0 0 auto; }
+
+  table { width:100%; height:100%; border-collapse:collapse; table-layout:fixed; flex:1 1 auto; }
+  th,td { border:1px solid var(--grid); text-align:center; padding:0 0.6vw; overflow:hidden; }
+  thead th { background:var(--header); font-weight:700; font-size:2.6vh; height:6vh; }
+  tbody td { font-size:3vh; line-height:1.05; }
+  tbody tr:nth-child(odd)  td { background:var(--row-a); }
+  tbody tr:nth-child(even) td { background:var(--row-b); }
+  tbody tr.now td { background:#7ddf74 !important; font-weight:800; font-size:3.7vh;
+    box-shadow:inset 0 0 0 5px var(--now-border); }
+  tbody tr.now td.details { font-size:3vh; }
+  tbody tr.now td:first-child::before { content:"▶"; color:var(--now-border); font-weight:900; margin-right:.6vw; }
+  .period { font-weight:600; }
+  .details { font-size:2.5vh; }
+
+  .toast { position:fixed; left:50%; bottom:6vh; transform:translateX(-50%) translateY(20px);
+    background:#222; color:#fff; padding:1.2vh 4vw; border-radius:8px; font-size:2.2vh;
+    opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; z-index:20; }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <div id="app">
+    <div class="topbar">
+      <span class="clock" id="clock">—</span>
+      <span class="nowlbl">Current:</span>
+      <span class="nowval" id="nowperiod">—</span>
+      <span class="spacer"></span>
+      <span class="freshness" id="freshness">—</span>
+      <button class="refresh-btn" id="refreshBtn">↻ Refresh</button>
+    </div>
+    <div class="ptr" id="ptr"></div>
+    <table>
+      <colgroup>
+        <col style="width:13%"><col style="width:13%"><col style="width:9%">
+        <col style="width:24%"><col style="width:41%">
+      </colgroup>
+      <thead><tr><th>Start</th><th>End</th><th>Min</th><th>Period</th><th>Details</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="toast" id="toast"></div>
+
+<script>
+/* ════════════════════════════════════════════════════════════════
+   CONFIG — point this at your schedule.
+
+   Easiest (what you asked for): a published Google Sheet tab as CSV.
+     1. In the sheet: File ▸ Share ▸ Publish to web ▸ pick the tab ▸ CSV.
+     2. Or use the gviz URL below with your file id + the tab's gid.
+   Columns are read by position: Start | End | Minutes | Period | Details
+   (first row treated as the header and skipped).
+
+   NOTE on CORS: pulling docs.google.com straight from the phone can be
+   blocked by the browser. The robust production path (and the one that
+   keeps your sheet private + lets your server poll freely) is to point
+   this at YOUR server, which reads the sheet and re-serves it, e.g.
+     const SHEET_CSV_URL = "https://luhrsenlounge.net/practice/schedule.csv";
+   ════════════════════════════════════════════════════════════════ */
+const SHEET_CSV_URL =
+  "https://docs.google.com/spreadsheets/d/10gnR_FscarTUbJtWLoUqzxIHfN0D5Rb_VVupf692efM/gviz/tq?tqx=out:csv&sheet=JV";
+
+// Set to e.g. "3:45 PM" to preview the current-period highlight outside practice hours. null = real clock.
+const DEBUG_TIME = null;
+
+// Shown until the first successful fetch (and as offline fallback).
+let SCHEDULE = [
+  { start:"3:00 PM", end:"3:10 PM", min:"10", period:"Dynamic",            details:"On black top w/ Frosh" },
+  { start:"3:10 PM", end:"3:40 PM", min:"30", period:"Lift / Film #1",     details:"Skills lift (day 4)" },
+  { start:"3:40 PM", end:"4:20 PM", min:"40", period:"Lift / Film #2",     details:"OL/DL lift (day 4)" },
+  { start:"4:20 PM", end:"4:30 PM", min:"10", period:"transition to field",details:"" },
+  { start:"4:30 PM", end:"4:40 PM", min:"10", period:"Form Tackling",      details:"paired up - stress how to fall" },
+  { start:"4:40 PM", end:"4:55 PM", min:"15", period:"Tackling Stations",  details:"compression, buzz-n-run, tackle wheels, gap fill (tag off)" },
+  { start:"4:55 PM", end:"5:10 PM", min:"15", period:"D Rec",              details:"" },
+  { start:"5:10 PM", end:"5:25 PM", min:"15", period:"7v7",                details:"D Line double teams and surf technique" },
+  { start:"5:25 PM", end:"5:50 PM", min:"25", period:"team",               details:"" },
+  { start:"5:50 PM", end:"6:00 PM", min:"10", period:"conditioning",       details:"" },
+];
+let lastUpdated = null;   // null = never fetched yet
+
+const $ = id => document.getElementById(id);
+const rowsEl=$("rows"), clockEl=$("clock"), nowPerEl=$("nowperiod"),
+      freshEl=$("freshness"), btn=$("refreshBtn"), ptr=$("ptr"),
+      toastEl=$("toast"), appEl=$("app");
+
+/* ---- CSV → schedule ---- */
+function parseCSV(text){
+  const rows=[]; let row=[], f="", q=false;
+  for(let i=0;i<text.length;i++){ const c=text[i];
+    if(q){ if(c==='"'){ if(text[i+1]==='"'){f+='"';i++;} else q=false; } else f+=c; }
+    else { if(c==='"') q=true;
+      else if(c===','){ row.push(f); f=""; }
+      else if(c==='\n'){ row.push(f); rows.push(row); row=[]; f=""; }
+      else if(c!=='\r') f+=c; } }
+  if(f.length||row.length){ row.push(f); rows.push(row); }
+  return rows;
+}
+function rowsToSchedule(rows){
+  return rows.slice(1)
+    .filter(r => r[0] && r[0].trim())
+    .map(r => ({ start:(r[0]||"").trim(), end:(r[1]||"").trim(), min:(r[2]||"").trim(),
+                 period:(r[3]||"").trim(), details:(r[4]||"").trim() }));
+}
+
+/* ---- time helpers ---- */
+function toMin(t){ const m=(t||"").match(/(\d+):(\d+)\s*(AM|PM)/i); if(!m) return null;
+  let h=parseInt(m[1])%12; if(/PM/i.test(m[3])) h+=12; return h*60+parseInt(m[2]); }
+function fmt(mins){ let h=Math.floor(mins/60), mm=String(mins%60).padStart(2,"0");
+  const ap=h>=12?"PM":"AM"; h%=12; if(h===0)h=12; return `${h}:${mm} ${ap}`; }
+function fmtClock(d){ return fmt(d.getHours()*60+d.getMinutes()); }
+function nowMinutes(){ if(DEBUG_TIME) return toMin(DEBUG_TIME);
+  const d=new Date(); return d.getHours()*60+d.getMinutes(); }
+
+/* ---- render ---- */
+function renderRows(){
+  rowsEl.innerHTML="";
+  SCHEDULE.forEach((r,i)=>{ const tr=document.createElement("tr"); tr.dataset.i=i;
+    tr.innerHTML=`<td>${r.start}</td><td>${r.end}</td><td>${r.min}</td>`+
+      `<td class="period">${r.period}</td><td class="details">${r.details}</td>`;
+    rowsEl.appendChild(tr); });
+}
+function paint(){
+  const now=nowMinutes(); clockEl.textContent=fmt(now); let current=null;
+  document.querySelectorAll("#rows tr").forEach(tr=>{
+    const r=SCHEDULE[+tr.dataset.i], s=toMin(r.start), e=toMin(r.end);
+    const on=(s!=null&&e!=null&&now>=s&&now<e); tr.classList.toggle("now",on);
+    if(on) current=r.period; });
+  const first=toMin(SCHEDULE[0]?.start);
+  nowPerEl.textContent = current || (first!=null && now<first ? "before practice" : "practice over");
+}
+function paintFreshness(){
+  if(!lastUpdated){ freshEl.className="freshness stale"; freshEl.textContent="⚠ Not updated yet — connect"; return; }
+  const today=new Date(), same=lastUpdated.toDateString()===today.toDateString();
+  if(same){ freshEl.className="freshness ok"; freshEl.textContent=`✓ Updated ${fmtClock(lastUpdated)}`; }
+  else    { freshEl.className="freshness stale"; freshEl.textContent="⚠ Last updated earlier — refresh"; }
+}
+function toast(msg){ toastEl.textContent=msg; toastEl.classList.add("show");
+  clearTimeout(toast._t); toast._t=setTimeout(()=>toastEl.classList.remove("show"),2400); }
+
+/* ---- fetch + live swap ---- */
+async function fetchSchedule(){
+  const res = await fetch(SHEET_CSV_URL, { cache:"no-store" });
+  if(!res.ok) throw new Error("http "+res.status);
+  const data = rowsToSchedule(parseCSV(await res.text()));
+  if(!data.length) throw new Error("empty");
+  SCHEDULE = data;            // live swap: redraw in place, highlight re-lands itself
+  renderRows(); paint();
+  lastUpdated = new Date();
+}
+let refreshing=false;
+async function refresh(manual){
+  if(refreshing) return; refreshing=true;
+  if(manual){ btn.textContent="Refreshing…"; }
+  try{ await fetchSchedule(); if(manual) toast("✓ Up to date"); }
+  catch(e){ if(manual) toast("⚠ Couldn’t reach the schedule — showing last copy"); }
+  finally{ refreshing=false; btn.textContent="↻ Refresh"; paintFreshness(); }
+}
+btn.addEventListener("click", ()=>refresh(true));
+
+/* ---- pull-to-refresh (ignores 2-finger so pinch-zoom is unaffected) ---- */
+let startY=null, pulling=false;
+appEl.addEventListener("touchstart",e=>{ if(e.touches.length!==1){startY=null;return;} startY=e.touches[0].clientY; },{passive:true});
+appEl.addEventListener("touchmove",e=>{
+  if(startY==null) return;
+  if(e.touches.length!==1){ startY=null; ptr.style.height="0px"; return; }
+  const dy=e.touches[0].clientY-startY;
+  if(dy>0){ pulling=true; const h=Math.min(dy,90); ptr.style.height=h+"px";
+    ptr.textContent = h>70 ? "Release to refresh" : "Pull to refresh"; }
+},{passive:true});
+appEl.addEventListener("touchend",()=>{ if(pulling){ const h=parseInt(ptr.style.height)||0;
+  ptr.style.height="0px"; if(h>70) refresh(true); } startY=null; pulling=false; });
+
+/* ---- iPhone landscape fill ---- */
+function applyOrientation(){
+  const portrait = window.matchMedia("(orientation: portrait)").matches;
+  appEl.classList.toggle("rotated", portrait);
+}
+window.addEventListener("resize", applyOrientation);
+window.addEventListener("orientationchange", applyOrientation);
+
+/* ---- refresh on open / when brought back to foreground ---- */
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible") refresh(false); });
+setInterval(()=>{ if(document.visibilityState==="visible") refresh(false); }, 60000); // in-app, only while open
+
+/* ---- service worker (offline shell + auto-update). No-ops in preview. ---- */
+if("serviceWorker" in navigator){ navigator.serviceWorker.register("service-worker.js").catch(()=>{}); }
+
+/* ---- boot ---- */
+applyOrientation(); renderRows(); paintFreshness(); paint();
+refresh(false);                       // show cached/seed instantly, then live-swap when the fetch lands
+setInterval(()=>paint(), 15000);      // keep the highlight tracking the clock
+</script>
+</body>
+</html>
