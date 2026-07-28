@@ -1,8 +1,8 @@
 {
   "name": "Practice Schedule",
   "short_name": "Practice",
-  "start_url": "./index.html",
-  "scope": "./",
+  "start_url": "/football/practice-schedule/index.html",
+  "scope": "/football/practice-schedule/",
   "display": "fullscreen",
   "orientation": "landscape",
   "background_color": "#111111",
