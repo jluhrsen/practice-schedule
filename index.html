@@ -47,20 +47,31 @@
   table { width:100%; height:100%; border-collapse:collapse; table-layout:fixed; flex:1 1 auto; }
   th,td { border:1px solid var(--grid); text-align:center; padding:0 0.6vw; overflow:hidden; }
   thead th { background:var(--header); font-weight:700; font-size:2.6vh; height:6vh; }
-  tbody td { font-size:3vh; line-height:1.05; }
+  /* One shared size for every cell, computed by fitFonts(): the biggest size at
+     which the fullest cell still fits its box. */
+  tbody td { font-size:var(--cell-font, 3vh); line-height:1.05; }
   tbody tr:nth-child(odd)  td { background:var(--row-a); }
   tbody tr:nth-child(even) td { background:var(--row-b); }
-  tbody tr.now td { background:#7ddf74 !important; font-weight:800; font-size:3.7vh;
+  tbody tr.now td { background:#7ddf74 !important; font-weight:800;
     box-shadow:inset 0 0 0 5px var(--now-border); }
-  tbody tr.now td.details { font-size:3vh; }
   tbody tr.now td:first-child::before { content:"▶"; color:var(--now-border); font-weight:900; margin-right:.6vw; }
   .period { font-weight:600; }
-  .details { font-size:2.5vh; }
+  /* During measurement every row is styled like the "now" row (bold + ▶) so the
+     chosen size still fits whichever row the highlight lands on. */
+  tbody.fitting td { font-weight:800; }
+  tbody.fitting td:first-child::before { content:"▶"; font-weight:900; margin-right:.6vw; }
 
   .toast { position:fixed; left:50%; bottom:6vh; transform:translateX(-50%) translateY(20px);
     background:#222; color:#fff; padding:1.2vh 4vw; border-radius:8px; font-size:2.2vh;
     opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; z-index:20; }
   .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+
+  .flash { position:fixed; inset:0; background:#ff3b30; opacity:0; pointer-events:none; z-index:30; }
+  .flash.on { animation:flashAnim 2s linear; }
+  @keyframes flashAnim {
+    0%,20%,40%,60%,80% { opacity:.75; }
+    10%,30%,50%,70%,100% { opacity:0; }
+  }
 </style>
 </head>
 <body>
@@ -84,6 +95,7 @@
     </table>
   </div>
   <div class="toast" id="toast"></div>
+  <div class="flash" id="flash"></div>
 
 <script>
 /* ════════════════════════════════════════════════════════════════
@@ -162,6 +174,31 @@ function renderRows(){
     tr.innerHTML=`<td>${r.start}</td><td>${r.end}</td><td>${r.min}</td>`+
       `<td class="period">${r.period}</td><td class="details">${r.details}</td>`;
     rowsEl.appendChild(tr); });
+  fitFonts();
+}
+
+/* ---- uniform max font sizing ----
+   Binary-search the largest single font size at which the fullest cell still
+   fits (no sideways clipping, whole table still fits the screen), then apply
+   it to every cell so they all match. */
+const tableEl=document.querySelector("table"), topbarEl=document.querySelector(".topbar");
+function fitFonts(){
+  const tds=rowsEl.querySelectorAll("td");
+  if(!tds.length) return;
+  const available = appEl.clientHeight - topbarEl.offsetHeight - ptr.offsetHeight;
+  rowsEl.classList.add("fitting");   // measure as if every row were the bold "now" row
+  const fits = px => {
+    tableEl.style.setProperty("--cell-font", px+"px");
+    if(tableEl.offsetHeight > available+2) return false;
+    for(const td of tds) if(td.scrollWidth > td.clientWidth+1) return false;
+    return true;
+  };
+  let lo=6, hi=72;
+  if(fits(hi)) lo=hi;
+  else if(!fits(lo)) hi=lo;
+  else while(hi-lo>0.5){ const mid=(lo+hi)/2; if(fits(mid)) lo=mid; else hi=mid; }
+  tableEl.style.setProperty("--cell-font", Math.floor(lo)+"px");
+  rowsEl.classList.remove("fitting");
 }
 function paint(){
   const now=nowMinutes(); clockEl.textContent=fmt(now); let current=null;
@@ -219,8 +256,53 @@ function applyOrientation(){
   const portrait = window.matchMedia("(orientation: portrait)").matches;
   appEl.classList.toggle("rotated", portrait);
 }
-window.addEventListener("resize", applyOrientation);
-window.addEventListener("orientationchange", applyOrientation);
+function onResize(){ applyOrientation(); fitFonts(); }
+window.addEventListener("resize", onResize);
+window.addEventListener("orientationchange", onResize);
+
+/* ---- period-end alarm ----
+   Beep + vibrate + screen flash the minute a period ends. iPhones can't
+   vibrate from a web app, and iOS only allows sound after the screen has been
+   touched at least once — so the flash is the guaranteed signal. */
+let audioCtx=null;
+function unlockAudio(){
+  if(!audioCtx){ try{ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; } }
+  if(audioCtx.state==="suspended") audioCtx.resume();
+}
+document.addEventListener("touchend", unlockAudio, {passive:true});
+document.addEventListener("click", unlockAudio);
+
+function beep(times=3){
+  if(!audioCtx || audioCtx.state!=="running") return;
+  for(let i=0;i<times;i++){
+    const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+    o.type="square"; o.frequency.value=880;
+    const t=audioCtx.currentTime + i*0.45;
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(0.6,t+0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.35);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t); o.stop(t+0.4);
+  }
+}
+function periodEndAlarm(r){
+  beep();
+  if(navigator.vibrate) navigator.vibrate([300,120,300,120,300]);
+  const f=$("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
+  toast(`⏱ ${r.period} — time's up`);
+}
+const firedEnds=new Set();
+let firedDay=new Date().toDateString();
+function checkPeriodEnds(){
+  const today=new Date().toDateString();
+  if(today!==firedDay){ firedDay=today; firedEnds.clear(); }
+  const now=nowMinutes();
+  for(const r of SCHEDULE){
+    const e=toMin(r.end);
+    if(e!=null && e===now && !firedEnds.has(e)){ firedEnds.add(e); periodEndAlarm(r); }
+  }
+}
+setInterval(checkPeriodEnds, 1000);
 
 /* ---- refresh on open / when brought back to foreground ---- */
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible") refresh(false); });

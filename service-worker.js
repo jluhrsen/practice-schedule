@@ -1,4 +1,4 @@
-const CACHE = "practice-v1";   // bump this string whenever you edit index.html
+const CACHE = "practice-v2";   // bump this string whenever you edit index.html
 const SHELL = ["./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
