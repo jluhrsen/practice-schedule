@@ -20,12 +20,15 @@
     font-family:-apple-system,system-ui,"Segoe UI",Roboto,Arial,sans-serif;
     -webkit-text-size-adjust:100%; overflow:hidden; }
 
-  #app { height:100vh; width:100vw; display:flex; flex-direction:column; background:#fff; }
+  #app { height:100dvh; width:100dvw; display:flex; flex-direction:column; background:#fff; }
 
   /* iPhone can't be forced to landscape via the manifest, so when we detect
      portrait we rotate the whole app to fill the screen sideways. */
-  #app.rotated { position:fixed; top:100%; left:0; width:100vh; height:100vw;
+  #app.rotated { position:fixed; top:100%; left:0; width:100dvh; height:100dvw;
     transform:rotate(-90deg); transform-origin:left top; }
+
+  .tablewrap { flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch;
+    padding-bottom: env(safe-area-inset-bottom); }
 
   .topbar { display:flex; align-items:center; gap:1.4vw; padding:0.6vh 1.4vw;
     background:#111; color:#fff; font-size:2.1vh; flex:0 0 auto; }
@@ -44,9 +47,10 @@
     font-size:2vh; display:flex; align-items:center; justify-content:center;
     transition:height .12s ease; flex:0 0 auto; }
 
-  table { width:100%; height:100%; border-collapse:collapse; table-layout:fixed; flex:1 1 auto; }
+  table { width:100%; min-height:100%; border-collapse:collapse; table-layout:fixed; }
   th,td { border:1px solid var(--grid); text-align:center; padding:0 0.6vw; overflow:hidden; }
-  thead th { background:var(--header); font-weight:700; font-size:2.6vh; height:6vh; }
+  thead th { background:var(--header); font-weight:700; font-size:2.6vh; height:6vh;
+    position:sticky; top:0; z-index:1; }
   /* One shared size for every cell, computed by fitFonts(): the biggest size at
      which the fullest cell still fits its box. */
   tbody td { font-size:var(--cell-font, 3vh); line-height:1.05; }
@@ -85,6 +89,7 @@
       <button class="refresh-btn" id="refreshBtn">↻ Refresh</button>
     </div>
     <div class="ptr" id="ptr"></div>
+    <div class="tablewrap">
     <table>
       <colgroup>
         <col style="width:13%"><col style="width:13%"><col style="width:9%">
@@ -93,6 +98,7 @@
       <thead><tr><th>Start</th><th>End</th><th>Min</th><th>Period</th><th>Details</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
+    </div>
   </div>
   <div class="toast" id="toast"></div>
   <div class="flash" id="flash"></div>
@@ -181,15 +187,14 @@ function renderRows(){
    Binary-search the largest single font size at which the fullest cell still
    fits (no sideways clipping, whole table still fits the screen), then apply
    it to every cell so they all match. */
-const tableEl=document.querySelector("table"), topbarEl=document.querySelector(".topbar");
+const tableEl=document.querySelector("table"), wrapEl=document.querySelector(".tablewrap");
 function fitFonts(){
   const tds=rowsEl.querySelectorAll("td");
   if(!tds.length) return;
-  const available = appEl.clientHeight - topbarEl.offsetHeight - ptr.offsetHeight;
   rowsEl.classList.add("fitting");   // measure as if every row were the bold "now" row
   const fits = px => {
     tableEl.style.setProperty("--cell-font", px+"px");
-    if(tableEl.offsetHeight > available+2) return false;
+    if(wrapEl.scrollHeight > wrapEl.clientHeight+2) return false;  // table would need scrolling
     for(const td of tds) if(td.scrollWidth > td.clientWidth+1) return false;
     return true;
   };
