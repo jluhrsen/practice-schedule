@@ -11,18 +11,30 @@ font that still fits, and beeps/vibrates/flashes when each period ends.
 
 The app is plain static files served from the AWS EC2 box behind
 `luhrsenlounge.net` (the same host `practice.luhrsenlounge.net` resolves to,
-`35.82.206.114` as of July 2026). Deploying is one scp of everything:
+`35.82.206.114` as of July 2026). The live folder is a clone of this repo
+(public, so it pulls over HTTPS with no credentials), which makes a deploy:
 
 ```sh
-scp index.html service-worker.js manifest.webmanifest icon.svg icon-192.png icon-512.png \
-    <USER>@practice.luhrsenlounge.net:<DOCROOT>/football/practice-schedule/
+# 1. Bump CACHE in service-worker.js, commit, push (see rules below)
+# 2. On the server (or via ssh from a machine with the key):
+ssh <USER>@practice.luhrsenlounge.net \
+    'git -C <DOCROOT>/football/practice-schedule pull --ff-only'
 ```
 
 Fill in `<USER>` and `<DOCROOT>` once and record them here. If you've
 forgotten the docroot, ssh in and check the web server config
 (`grep -ri "football" /etc/httpd /etc/nginx /etc/apache2 2>/dev/null` or look
 under `/var/www`). The SSH key for the box is NOT on every machine — only
-scp from a machine that can log in.
+deploy from a machine that can log in. The server blocks public access to
+`.git/` (returns 403) — if that ever regresses, re-add a deny rule in the
+web server config.
+
+Verify a deploy from anywhere:
+
+```sh
+curl -s https://www.luhrsenlounge.net/football/practice-schedule/service-worker.js | head -1
+# should show the CACHE version you just pushed
+```
 
 ### Rules that keep deploys from going sideways
 
@@ -32,11 +44,15 @@ scp from a machine that can log in.
    remember one rule, remember this one.
 2. **This repo is the source of truth — never hand-edit files on the server.**
    That happened before and the live copy drifted ahead of git (layout fixes,
-   manifest paths, icons) until it was reconciled on 2026-07-28. If you
-   suspect drift, diff before deploying:
-   `curl -s https://www.luhrsenlounge.net/football/practice-schedule/index.html | diff index.html -`
-3. **Commit and push before you scp**, so every machine you work from can
-   reproduce what's live.
+   manifest paths, icons) until it was reconciled on 2026-07-28. Hand edits
+   will now make `git pull` complain on the server; resolve by committing the
+   change here and running `git reset --hard origin/main` there.
+3. **Commit and push before you deploy** — the server pulls from GitHub, so
+   only pushed commits can go live.
+4. **Don't deploy while coaches are mid-practice.** An open app can't break,
+   but the service worker uses `skipWaiting()`, so any phone that re-opens
+   the app gets the new version immediately. Deploy after practice and smoke
+   test on your own phone before the next one.
 
 ### How phones pick up a deploy
 
