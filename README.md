@@ -29,11 +29,15 @@ deploy from a machine that can log in. The server blocks public access to
 `.git/` (returns 403) — if that ever regresses, re-add a deny rule in the
 web server config.
 
-Verify a deploy from anywhere:
+Verify a deploy from anywhere — and check the Cloudflare cache status, not
+just the content:
 
 ```sh
-curl -s https://www.luhrsenlounge.net/football/practice-schedule/service-worker.js | head -1
-# should show the CACHE version you just pushed
+curl -s -D - https://www.luhrsenlounge.net/football/practice-schedule/service-worker.js \
+  | grep -e "cf-cache-status" -e "practice-v"
+# must show the CACHE version you just pushed; if cf-cache-status is HIT
+# with the OLD version, purge the URL in the Cloudflare dashboard
+# (Caching -> Configuration -> Custom Purge) or phones will never update.
 ```
 
 ### Rules that keep deploys from going sideways
@@ -53,6 +57,12 @@ curl -s https://www.luhrsenlounge.net/football/practice-schedule/service-worker.
    but the service worker uses `skipWaiting()`, so any phone that re-opens
    the app gets the new version immediately. Deploy after practice and smoke
    test on your own phone before the next one.
+5. **Cloudflare edge-caches `.js` for ~4 hours** (bit us 2026-07-29: origin
+   had the new service worker, the edge kept serving the old one, phones saw
+   "no update"). Until a permanent bypass exists, purge the service-worker
+   URL after every deploy. Permanent fix, on the origin Apache config:
+   `<Files "service-worker.js"> Header set Cache-Control "no-cache" </Files>`
+   (or a Cloudflare Cache Rule bypassing that path).
 
 ### How phones pick up a deploy
 
